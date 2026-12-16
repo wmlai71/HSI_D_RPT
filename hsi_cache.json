@@ -188,17 +188,31 @@
      "last": 21966
     },
     {
-     "time": "15:48",
+     "time": "16:00",
      "open": 21967,
      "high": 21969,
-     "low": 21959,
-     "last": 21962
+     "low": 21937,
+     "last": 21942
+    },
+    {
+     "time": "16:15",
+     "open": 21944,
+     "high": 21967,
+     "low": 21939,
+     "last": 21958
+    },
+    {
+     "time": "16:30",
+     "open": 21957,
+     "high": 21959,
+     "low": 21930,
+     "last": 21938
     }
    ],
-   "complete": false,
+   "complete": true,
    "day_high": 22016,
    "day_low": 21720,
-   "source": "etnet 15 分鐘 bars（2026-12-16 15:48 HKT 擷取，日市進行中）"
+   "source": "etnet 15 分鐘 bars（2026-12-17 03:06 HKT 擷取，完整日市）"
   }
  },
  "hkex_reports": {
@@ -713,6 +727,22 @@
    "combined_volume": 74583,
    "prev_trading_day": "2026-12-14",
    "trading_day": "2026-12-15"
+  },
+  "2026-12-16": {
+   "contract": "DEC-26",
+   "night_open": 22159,
+   "night_high": 22159,
+   "night_low": 21882,
+   "night_close": 21882,
+   "night_volume": 14512,
+   "day_open": 21830,
+   "day_high": 22016,
+   "day_low": 21720,
+   "day_volume": 65161,
+   "settle": 21942,
+   "combined_volume": 79673,
+   "prev_trading_day": "2026-12-15",
+   "trading_day": "2026-12-16"
   }
  },
  "nights": {
@@ -722,6 +752,13 @@
    "close": 21882,
    "complete": true,
    "source": "etnet 夜期（AT）報價（2026-12-16 15:48 HKT 擷取）"
+  },
+  "2026-12-16": {
+   "high": 21947,
+   "low": 21732,
+   "close": 21846,
+   "complete": true,
+   "source": "etnet 夜期（AT）報價（2026-12-17 03:06 HKT 擷取）"
   }
  }
 }
