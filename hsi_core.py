@@ -22,6 +22,7 @@ import argparse
 import json
 import re
 import sys
+import time as _time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -39,6 +40,19 @@ VALUE_AREA_PCT = 0.70  # 價值區約 70% TPO
 MONTHS = {m: i + 1 for i, m in enumerate(
     ["JAN", "FEB", "MAR", "APR", "MAY", "JUN",
      "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"])}
+
+# 本次執行 HKEX 擷取失敗（網絡錯誤，非 404 假期）的日期 -> 警告訊息。
+# 只存記憶體、不入快取檔案，避免一次失敗永久標記。每次主執行開始時清空。
+_HKEX_FAILURES = {}
+
+
+def reset_hkex_failures():
+    _HKEX_FAILURES.clear()
+
+
+def hkex_warnings():
+    return [f"⚠️ HKEX 報告擷取失敗（{d}），數據可能不齊，周／月幅度可能偏細。"
+            for d in sorted(_HKEX_FAILURES)]
 
 
 # ---------------------------------------------------------------- utilities
@@ -90,7 +104,18 @@ def parse_etnet(html):
     """回傳 dict: front_month, prv_day, today, bars, regular, at（夜期）。"""
     text = strip_html(html)
     out = {"front_month": None, "prv_day": None, "today": None,
-           "bars": [], "regular": None, "at": None}
+           "bars": [], "regular": None, "at": None, "last_updated": None}
+
+    # etnet 頁尾「Last updated: dd/mm/yyyy hh:mm」— 用來分辨假期舊數據：
+    # 平日假期分時表仍是上一個交易日，但 last updated 日期不會是今日。
+    m = re.search(r"Last updated:\s*(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})",
+                  text)
+    if m:
+        dd, mm, yyyy, hh, mi = (int(x) for x in m.groups())
+        try:
+            out["last_updated"] = datetime(yyyy, mm, dd, hh, mi, tzinfo=HKT)
+        except ValueError:
+            pass
 
     m = re.search(r"Futures\((\d{2}/\d{4})\)", text)
     if m:
@@ -179,21 +204,51 @@ def parse_hkex(html):
     return front
 
 
+def _fetch_hkex_once(d):
+    """擷取一日 HKEX 報告，回傳 (report, status)。
+
+    status: "ok" 有報告；"no_report" 404（過去平日 = 假期；今日／未來 = 未出版）；
+    "failed" 網絡錯誤／5xx／解析失敗（已重試，唔可以當假期靜靜跳過）。
+    """
+    key = d.isoformat()
+    url = HKEX_URL.format(yymmdd=d.strftime("%y%m%d"))
+    last_exc = None
+    for attempt in range(3):  # 首次 + 重試 2 次，短暫退避
+        if attempt:
+            _time.sleep(attempt)  # 1 秒、2 秒
+        try:
+            report = parse_hkex(fetch(url, timeout=15))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None, "no_report"
+            last_exc = exc  # 5xx 等：重試
+            continue
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            last_exc = exc
+            continue
+        if report is None or report["trading_day"] != key:
+            # 頁面存在但日期不符／解析不到：當擷取失敗處理，不當假期
+            last_exc = ValueError("HKEX 報告內容不符")
+            continue
+        return report, "ok"
+    _HKEX_FAILURES[key] = str(last_exc)
+    return None, "failed"
+
+
 def hkex_report(cache, d, allow_fetch=True):
-    """取得日期 d 的 HKEX 報告（先查快取）；非交易日／未出版回傳 None。"""
+    """取得日期 d 的 HKEX 報告（先查快取）；非交易日／未出版回傳 None。
+
+    網絡擷取失敗亦回傳 None，但會記入 _HKEX_FAILURES 並在報告出警告，
+    不會靜靜當假期跳過。
+    """
     key = d.isoformat()
     if key in cache["hkex_reports"]:
         return cache["hkex_reports"][key]
-    if not allow_fetch:
+    if not allow_fetch or key in _HKEX_FAILURES:
         return None
-    url = HKEX_URL.format(yymmdd=d.strftime("%y%m%d"))
-    try:
-        report = parse_hkex(fetch(url))
-    except (urllib.error.URLError, OSError, ValueError):
-        return None
-    if report is None or report["trading_day"] != key:
-        return None
-    cache["hkex_reports"][key] = report
+    report, _status = _fetch_hkex_once(d)
+    if report:
+        cache["hkex_reports"][key] = report
     return report
 
 
@@ -209,13 +264,7 @@ def prefetch_hkex(cache, start, end):
         return
 
     def one(d):
-        url = HKEX_URL.format(yymmdd=d.strftime("%y%m%d"))
-        try:
-            report = parse_hkex(fetch(url, timeout=15))
-        except (urllib.error.URLError, OSError, ValueError):
-            return d, None
-        if report is None or report["trading_day"] != d.isoformat():
-            return d, None
+        report, _status = _fetch_hkex_once(d)
         return d, report
 
     with ThreadPoolExecutor(max_workers=6) as pool:
@@ -289,22 +338,36 @@ def day_profile(cache, d):
 
 
 def day_high_low(cache, d, allow_fetch=True):
+    # HKEX 官方最終數優先；快取（可能係日市進行中嘅部分數據／種子數）只作後備，
+    # 避免部分數據永遠蓋過官方最終高低位。
+    report = hkex_report(cache, d, allow_fetch)
+    if report and report["day_high"] > 0:
+        return report["day_high"], report["day_low"]
     entry = cache["days"].get(d.isoformat(), {})
     if entry.get("day_high") and entry.get("day_low"):
         return entry["day_high"], entry["day_low"]
     prof = day_profile(cache, d)
     if prof and prof.get("high") and prof.get("low"):
         return prof["high"], prof["low"]
-    report = hkex_report(cache, d, allow_fetch)
-    if report and report["day_high"] > 0:
-        return report["day_high"], report["day_low"]
     return None, None
 
 
 # --------------------------------------------------------------- etnet 入快取
 def ingest_etnet(cache, etnet, now, allow_fetch=True):
-    """把 etnet 即日 bars 與夜期 AT 寫入快取，並判斷 bars 屬於邊一日。"""
+    """把 etnet 即日 bars 與夜期 AT 寫入快取，並判斷 bars 屬於邊一日。
+
+    假期保護：用 etnet 頁尾 last updated 日期核對。平日假期分時表仍是
+    上一個交易日、AT 區塊仍是舊夜期，但 last updated 日期唔會係今日；
+    日期不符就唔入快取（回傳警告），避免舊數扮今日／今晚。
+    正常情況不受影響：06:00 開市前 bars 屬前一交易日（last updated
+    可為今日凌晨或前一晚，均 >= bars 日期）；16:35 bars 屬今日，
+    last updated 日期必為今日。
+    回傳警告訊息 list。
+    """
+    warnings = []
     today = now.date()
+    updated = etnet.get("last_updated")
+    updated_date = updated.date() if updated else None
     bars = etnet["bars"]
     if bars:
         if now.time() < time(9, 15) or today.weekday() >= 5:
@@ -316,18 +379,31 @@ def ingest_etnet(cache, etnet, now, allow_fetch=True):
             bars_date, complete = today, True
         else:
             bars_date, complete = today, False  # 日市進行中，屬部分數據
-        key = bars_date.isoformat()
-        old = cache["days"].get(key, {})
-        if not (old.get("complete") and not complete):
-            old.update({
-                "bars": bars,
-                "complete": complete,
-                "day_high": max(b["high"] for b in bars),
-                "day_low": min(b["low"] for b in bars),
-                "source": f"etnet 15 分鐘 bars（{now:%Y-%m-%d %H:%M} HKT 擷取"
-                          + ("，完整日市）" if complete else "，日市進行中）"),
-            })
-            cache["days"][key] = old
+        # 假期／舊數據檢查
+        stale = False
+        if bars_date == today and updated_date != today:
+            stale = True  # 今日 bars 但頁面唔係今日更新 -> 今日多數係假期
+        elif bars_date < today and updated_date is not None \
+                and updated_date < bars_date:
+            stale = True
+        if stale:
+            warnings.append(
+                f"⚠️ etnet 頁面最後更新日期（{updated_date or '沒有'}）與今日"
+                f"（{today.isoformat()}）不符，今日可能係假期；"
+                "分時數據不入快取，避免舊數扮今日。")
+        else:
+            key = bars_date.isoformat()
+            old = cache["days"].get(key, {})
+            if not (old.get("complete") and not complete):
+                old.update({
+                    "bars": bars,
+                    "complete": complete,
+                    "day_high": max(b["high"] for b in bars),
+                    "day_low": min(b["low"] for b in bars),
+                    "source": f"etnet 15 分鐘 bars（{now:%Y-%m-%d %H:%M} HKT 擷取"
+                              + ("，完整日市）" if complete else "，日市進行中）"),
+                })
+                cache["days"][key] = old
 
     # 前一日摘要若與快取某日高低吻合，標記該日完整
     prv = etnet.get("prv_day")
@@ -342,18 +418,29 @@ def ingest_etnet(cache, etnet, now, allow_fetch=True):
     if at and at["high"] > 0:
         if now.time() >= time(17, 0) and today.weekday() < 5:
             night_start, complete = today, False
+            stale = updated_date != today  # 假期傍晚 AT 仍是舊夜期
         else:
             prev = previous_trading_days(cache, today, 1, allow_fetch)
             night_start = prev[0] if prev else today - timedelta(days=1)
-            complete = True
-        key = night_start.isoformat()
-        old = cache["nights"].get(key, {})
-        if not (old.get("complete") and not complete):
-            cache["nights"][key] = {
-                "high": at["high"], "low": at["low"], "close": at["last"],
-                "complete": complete,
-                "source": f"etnet 夜期（AT）報價（{now:%Y-%m-%d %H:%M} HKT 擷取）",
-            }
+            # 凌晨 03:00 前夜期未完，唔可以標完整
+            complete = not (now.time() < time(3, 0)
+                            and night_start == today - timedelta(days=1))
+            stale = updated_date is not None and updated_date < night_start
+        if stale:
+            warnings.append(
+                f"⚠️ etnet 夜期（AT）數據日期（{updated_date or '沒有'}）與"
+                f"今晚（{today.isoformat()}）不符，今日可能係假期；"
+                "夜期數據不入快取。")
+        else:
+            key = night_start.isoformat()
+            old = cache["nights"].get(key, {})
+            if not (old.get("complete") and not complete):
+                cache["nights"][key] = {
+                    "high": at["high"], "low": at["low"], "close": at["last"],
+                    "complete": complete,
+                    "source": f"etnet 夜期（AT）報價（{now:%Y-%m-%d %H:%M} HKT 擷取）",
+                }
+    return warnings
 
 
 def night_figures(cache, night_start, allow_fetch=True):
@@ -386,11 +473,15 @@ def period_high_low(cache, start, report_date, etnet, now, allow_fetch=True):
     不包括報告日晚才開始的夜期。
     """
     highs, lows = [], []  # (價位, 日期, 時段)
+    hkex_nights = set()    # 已有 HKEX 夜期數的夜期開始日期（快取唔再重複計）
+    report_day_hkex = False
     d = start
     while d <= report_date:
         if d.weekday() < 5:
             report = hkex_report(cache, d, allow_fetch)
             if report:
+                if d == report_date:
+                    report_day_hkex = True
                 if report["day_high"] > 0:
                     highs.append((report["day_high"], d, "日市"))
                     lows.append((report["day_low"], d, "日市"))
@@ -399,23 +490,26 @@ def period_high_low(cache, start, report_date, etnet, now, allow_fetch=True):
                 if start <= night_start <= report_date and report["night_high"] > 0:
                     highs.append((report["night_high"], night_start, "夜期"))
                     lows.append((report["night_low"], night_start, "夜期"))
+                    hkex_nights.add(night_start)
         d += timedelta(days=1)
 
-    # 報告日日市進行中／HKEX 報告未出：用 etnet Today 高低補上
-    if etnet and report_date == now.date() and etnet.get("today"):
-        t = etnet["today"]
-        if t["high"] > 0:
-            highs.append((t["high"], report_date, "日市（截至執行時）"))
-            lows.append((t["low"], report_date, "日市（截至執行時）"))
-    # 報告日日市高低亦可能已在快取（例如離線重跑）
-    cached_day = cache["days"].get(report_date.isoformat(), {})
-    if cached_day.get("day_high") and cached_day.get("day_low"):
-        highs.append((cached_day["day_high"], report_date, "日市（快取）"))
-        lows.append((cached_day["day_low"], report_date, "日市（快取）"))
-    # 最近一晚夜期可能未入 HKEX 報告：用快取（etnet AT）補上
+    # 報告日日市：HKEX 報告已出就以官方最終數為準，唔再用 etnet／快取
+    # 部分數據補（避免舊部分數蓋過最終數）；報告未出先用 etnet Today。
+    if not report_day_hkex:
+        if etnet and report_date == now.date() and etnet.get("today"):
+            t = etnet["today"]
+            if t["high"] > 0:
+                highs.append((t["high"], report_date, "日市（截至執行時）"))
+                lows.append((t["low"], report_date, "日市（截至執行時）"))
+        cached_day = cache["days"].get(report_date.isoformat(), {})
+        if cached_day.get("day_high") and cached_day.get("day_low"):
+            highs.append((cached_day["day_high"], report_date, "日市（快取）"))
+            lows.append((cached_day["day_low"], report_date, "日市（快取）"))
+    # 最近一晚夜期可能未入 HKEX 報告：用快取（etnet AT）補上；
+    # 已有 HKEX 數的夜期唔用快取，避免舊數重複／蓋過官方數。
     for key, night in cache["nights"].items():
         nd = date.fromisoformat(key)
-        if start <= nd < report_date and night.get("high"):
+        if start <= nd < report_date and nd not in hkex_nights and night.get("high"):
             highs.append((night["high"], nd, "夜期"))
             lows.append((night["low"], nd, "夜期"))
 
@@ -423,9 +517,13 @@ def period_high_low(cache, start, report_date, etnet, now, allow_fetch=True):
         return None
     high = max(highs, key=lambda x: x[0])
     low = min(lows, key=lambda x: x[0])
+    # 時段內有交易日 HKEX 擷取失敗（非假期）：幅度可能偏細，必須標明
+    missing = sorted(d for d in _HKEX_FAILURES
+                     if start.isoformat() <= d <= report_date.isoformat())
     return {"high": high[0], "high_when": f"{high[1]:%m-%d} {high[2]}",
             "low": low[0], "low_when": f"{low[1]:%m-%d} {low[2]}",
-            "range": high[0] - low[0]}
+            "range": high[0] - low[0],
+            "incomplete": bool(missing), "missing": missing}
 
 
 # --------------------------------------------------------------------- 主程式
@@ -518,14 +616,22 @@ def build_report(report_date, cache, etnet, now, allow_fetch=True):
         lines.append(f"（本周高位 {week['high_when']}、低位 {week['low_when']}；"
                      f"本月高位 {month['high_when']}、低位 {month['low_when']}；"
                      f"連夜期計，夜期以開始日期歸屬；報告日日市進行中則截至執行時。）")
+        if week.get("incomplete") or month.get("incomplete"):
+            missing = sorted(set(week.get("missing", []) + month.get("missing", [])))
+            lines.append(f"⚠️ 數據可能不齊：HKEX 報告擷取失敗（{', '.join(missing)}），"
+                         "本周／本月幅度可能偏細。")
     else:
         lines.append("本周：沒有；本月：沒有")
+    for warning in hkex_warnings():
+        if warning not in lines:
+            lines.append(warning)
     return "\n".join(lines)
 
 
 def get_report_data(report_date, cache_path=None, allow_fetch=True, now=None):
     """Streamlit / 程式呼叫入口：回傳結構化 dict + 純文字報告。"""
     now = now or datetime.now(HKT)
+    reset_hkex_failures()
     cache_path = Path(cache_path) if cache_path else Path(__file__).resolve().parent / "hsi_cache.json"
     cache = load_cache(cache_path)
     if allow_fetch:
@@ -535,7 +641,7 @@ def get_report_data(report_date, cache_path=None, allow_fetch=True, now=None):
     if allow_fetch and report_date == now.date():
         try:
             etnet = parse_etnet(fetch(ETNET_URL))
-            ingest_etnet(cache, etnet, now, allow_fetch)
+            notes.extend(ingest_etnet(cache, etnet, now, allow_fetch))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             notes.append(f"etnet 擷取失敗：{exc}；改用快取／HKEX。")
     elif allow_fetch:
@@ -605,6 +711,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     now = datetime.now(HKT)
+    reset_hkex_failures()
     report_date = (date.fromisoformat(args.date) if args.date else now.date())
     cache_path = (Path(args.cache) if args.cache
                   else Path(__file__).resolve().parent / "hsi_cache.json")
@@ -621,7 +728,7 @@ def main(argv=None):
     if allow_fetch and report_date == now.date():
         try:
             etnet = parse_etnet(fetch(ETNET_URL))
-            ingest_etnet(cache, etnet, now, allow_fetch)
+            notes.extend(ingest_etnet(cache, etnet, now, allow_fetch))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             notes.append(f"（etnet 擷取失敗：{exc}；改用快取／HKEX。）")
     elif allow_fetch:

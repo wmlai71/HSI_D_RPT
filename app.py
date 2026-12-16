@@ -25,7 +25,7 @@ st.caption("第 1、2、3 部分｜資料：etnet 期指分時／夜期 AT + HKE
 today_hkt = datetime.now(HKT).date()
 col_date, col_btn = st.columns([2, 1])
 with col_date:
-    report_date = st.date_input("報告日期", value=today_hkt)
+    report_date = st.date_input("報告日期", value=today_hkt, max_value=today_hkt)
 with col_btn:
     st.write("")
     if st.button("🔄 重新擷取", use_container_width=True):
@@ -96,6 +96,10 @@ if week and month:
     st.caption(f"本周高位 {week['high_when']}、低位 {week['low_when']}；"
                f"本月高位 {month['high_when']}、低位 {month['low_when']}；"
                "連夜期計，夜期以開始日期歸屬；報告日日市進行中則截至擷取時。")
+    if week.get("incomplete") or month.get("incomplete"):
+        missing = sorted(set(week.get("missing", []) + month.get("missing", [])))
+        st.warning(f"⚠️ 數據可能不齊：HKEX 報告擷取失敗（{', '.join(missing)}），"
+                   "本周／本月幅度可能偏細。")
 else:
     st.write("本周：沒有；本月：沒有")
 
