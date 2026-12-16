@@ -1,0 +1,48 @@
+name: Capture HSI daily data
+
+# Runs hsi_core.py on schedule and commits the updated hsi_cache.json
+# back to the repo, so Streamlit Cloud restarts don't lose accumulated
+# intraday bars (needed for the 4-day composite Market Profile).
+#
+# GitHub cron is UTC. Hong Kong is UTC+8 (no DST):
+#   08:35 UTC Mon-Fri = 16:35 HKT Mon-Fri  (just after day-session close)
+#   22:00 UTC Sun-Thu = 06:00 HKT Mon-Fri  (before open, captures night session)
+
+on:
+  schedule:
+    - cron: "35 8 * * 1-5"
+    - cron: "0 22 * * 0-4"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: capture-hsi
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # hsi_core.py uses only the standard library; no pip install needed.
+      - name: Capture today's bars / night session into cache
+        run: python hsi_core.py
+
+      - name: Commit updated cache if changed
+        run: |
+          if git diff --quiet -- hsi_cache.json; then
+            echo "hsi_cache.json unchanged, nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add hsi_cache.json
+          git commit -m "chore: capture HSI data $(TZ=Asia/Hong_Kong date +%F\ %H:%M\ HKT)"
+          git push
