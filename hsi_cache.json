@@ -942,6 +942,22 @@
    "combined_volume": 65933,
    "prev_trading_day": "2026-12-16",
    "trading_day": "2026-12-17"
+  },
+  "2026-12-18": {
+   "contract": "DEC-26",
+   "night_open": 21948,
+   "night_high": 22108,
+   "night_low": 21886,
+   "night_close": 22041,
+   "night_volume": 15554,
+   "day_open": 22022,
+   "day_high": 22224,
+   "day_low": 21951,
+   "day_volume": 82805,
+   "settle": 22047,
+   "combined_volume": 98359,
+   "prev_trading_day": "2026-12-17",
+   "trading_day": "2026-12-18"
   }
  },
  "nights": {
