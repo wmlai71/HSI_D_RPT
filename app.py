@@ -112,17 +112,35 @@ comp = data.get("composite") or {}
 default_vah = comp.get("vah") or (s1 or {}).get("vah")
 default_val = comp.get("val") or (s1 or {}).get("val")
 c1, c2, c3 = st.columns(3)
-price = c1.number_input("現價／夜收", value=float(default_price), step=1.0)
-resistance = c2.number_input("阻力位", value=float(default_vah or price + 100), step=10.0)
-support = c3.number_input("支持位", value=float(default_val or price - 100), step=10.0)
-external_label = st.radio("外圍方向", ["升", "中性", "跌"], index=1, horizontal=True)
+# Widget key 跟報價／報告日走：重新擷取到新價、新一日預設 VAH／VAL 同外圍中性
+# 先會更新，唔會畀舊 session 嘅輸入值靜靜蓋住新預設；同一報價下手改仍然保留。
+_quote_key = f"{quote.get('date', '')}_{quote.get('time', '')}_{default_price}"
+price = c1.number_input("現價／夜收", value=float(default_price), step=1.0,
+                        key=f"price_{_quote_key}")
+resistance = c2.number_input("阻力位", value=float(default_vah or price + 100), step=10.0,
+                             key=f"resistance_{data['report_date']}_{default_vah}")
+support = c3.number_input("支持位", value=float(default_val or price - 100), step=10.0,
+                          key=f"support_{data['report_date']}_{default_val}")
+external_label = st.radio("外圍方向", ["升", "中性", "跌"], index=1, horizontal=True,
+                          key=f"external_{data['report_date']}")
 external = {"升": 1, "中性": 0, "跌": -1}[external_label]
 score = breakout_score(price, resistance, support, vah=default_vah, val=default_val,
                        night_range=(s3 or {}).get("range"), external=external)
 _now = datetime.now(HKT)
-_has_day_price = bool(quote.get("price")) and quote.get("date") == _now.date().isoformat() \
-    and _now.weekday() < 5 \
-    and (_now.hour, _now.minute) >= (9, 15) and (_now.hour, _now.minute) <= (16, 30)
+# 用報價本身嘅時間分日市／夜期，唔用開 app 嘅時間：16:30 後開 app，
+# 日市收市價仍然係「現價收」，唔會誤寫「夜期收」；報價冇時間先用而家時間。
+_qtime = str(quote.get("time") or "")
+try:
+    _qh, _qm = int(_qtime[:2]), int(_qtime[3:5])
+    _quote_hm = (_qh, _qm)
+except (ValueError, IndexError):
+    _quote_hm = (_now.hour, _now.minute)
+_has_day_price = bool(quote.get("price")) and (
+    quote.get("session") == "day" or (
+        quote.get("session") != "night"
+        and quote.get("date") == _now.date().isoformat()
+        and _now.weekday() < 5
+        and (9, 15) <= _quote_hm <= (16, 30)))
 price_label = "現價收" if _has_day_price else "夜期收"
 # 結論跟評分走：邊邊夠 70 先講確認，唔好寫死「兩邊未夠」
 if score["up"] >= 70:
