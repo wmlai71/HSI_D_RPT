@@ -79,8 +79,7 @@ else:
 
 # ---- 3. 夜期 + 本周／本月
 s3 = data["section3"]
-st.header("3. 恒指夜期高低位 + 本周／本月"
-          + (f"（{s3['night_start']} 17:00 – {s3['report_date']} 03:00）" if s3 else ""))
+st.header("3. 恒指夜期高低位 + 本周／本月")
 if s3:
     cols = st.columns(4)
     for col, label, key in zip(cols, ["夜期高位", "夜期低位", "波幅（點）", "收市"],
