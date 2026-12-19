@@ -45,7 +45,8 @@ for note in data["notes"]:
 
 # ---- 1. 前一日市四度空間
 s1 = data["section1"]
-st.header(f"1. 前一日市四度空間圖參數（{s1['date'] if s1 else '沒有'}，09:15–16:30）")
+st.header("1. 前一日市四度空間圖參數")
+st.subheader(f"（{s1['date'] if s1 else '沒有'}，09:15–16:30）")
 if s1:
     cols = st.columns(5)
     for col, label, key in zip(cols, ["POC", "VAH", "VAL", "日市高位", "日市低位"],
@@ -120,9 +121,22 @@ external = {"升": 1, "中性": 0, "跌": -1}[external_label]
 score = breakout_score(price, resistance, support, vah=default_vah, val=default_val,
                        night_range=(s3 or {}).get("range"), external=external)
 _now = datetime.now(HKT)
-_has_day_price = bool(quote.get("price")) and _now.weekday() < 5 \
+_has_day_price = bool(quote.get("price")) and quote.get("date") == _now.date().isoformat() \
+    and _now.weekday() < 5 \
     and (_now.hour, _now.minute) >= (9, 15) and (_now.hour, _now.minute) <= (16, 30)
 price_label = "現價收" if _has_day_price else "夜期收"
+# 結論跟評分走：邊邊夠 70 先講確認，唔好寫死「兩邊未夠」
+if score["up"] >= 70:
+    _held = (f"向上 {score['up']} 分已確認。企穩 {resistance:.0f}＋回踩守住，走淡倉。")
+    _flat = (f"向上 {score['up']} 分已確認。回踩 {resistance:.0f} 守住先 LC，中間唔追。")
+elif score["down"] >= 70:
+    _held = (f"向下 {score['down']} 分已確認。跌穿 {support:.0f} 守淡倉睇 {support - 200:.0f}。")
+    _flat = (f"向下 {score['down']} 分已確認。反彈 {support:.0f} 唔返先 LP，中間唔追。")
+else:
+    _held = (f"兩邊未夠 70 分，唔追。企穩 {resistance:.0f}＋回踩守住，走淡倉；"
+             f"跌穿 {support:.0f} 守淡倉睇 {support - 200:.0f}。")
+    _flat = (f"空倉唔入，企穩 {resistance:.0f} 回踩先 LC，"
+             f"跌穿 {support:.0f} 先 LP，中間唔追。")
 
 def _card(title, val, color):
     note = "已確認" if val >= 70 else "未確認，唔追"
@@ -161,10 +175,8 @@ st.markdown(
     f"<div style='color:#fff'>阻力：{resistance:.0f}／VAH {fmt(default_vah)}　"
     f"支持：{support:.0f}／VAL {fmt(default_val)}　POC {fmt(comp.get('poc') or (s1 or {}).get('poc'))}</div>"
     f"<div style='background:#16213a;border-radius:16px;padding:18px;margin-top:20px'>"
-    f"<p style='color:#f5c518;font-size:18px;margin:4px 0'>持貨結論：兩邊未夠 70 分，唔追。"
-    f"企穩 {resistance:.0f}＋回踩守住，走淡倉；跌穿 {support:.0f} 守淡倉睇 {target:.0f}。</p>"
-    f"<p style='color:#f5c518;font-size:18px;margin:4px 0'>未持貨結論：空倉唔入，"
-    f"企穩 {resistance:.0f} 回踩先 LC，跌穿 {support:.0f} 先 LP，中間唔追。</p></div></div>",
+    f"<p style='color:#f5c518;font-size:18px;margin:4px 0'>持貨結論：{_held}</p>"
+    f"<p style='color:#f5c518;font-size:18px;margin:4px 0'>未持貨結論：{_flat}</p></div></div>",
     unsafe_allow_html=True)
 if quote:
     st.caption(f"報價來源：{quote.get('source')} {quote.get('date','')} {quote.get('time','')}")
