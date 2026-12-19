@@ -22,8 +22,6 @@ def load(report_date_iso: str, refresh_token: int):
 st.markdown(
     "<h1 style='white-space:nowrap;font-size:clamp(24px,6vw,44px);margin:0'>"
     "恒指期貨每日報告</h1>", unsafe_allow_html=True)
-st.caption("第 1、2、3 部分 + 突破評分｜報價：Tencent 優先、etnet 後備；"
-           "bars：etnet 分時 + HKEX｜取不到寫「沒有」，不估數")
 
 today_hkt = datetime.now(HKT).date()
 col_date, col_btn = st.columns([2, 1])
@@ -106,8 +104,8 @@ if week and month:
 else:
     st.write("本周：沒有；本月：沒有")
 
-# ---- 4. 突破評分（試版）
-st.header("4. 突破評分（試版，70 分確認）")
+# ---- 4. 突破評分（試版，效果圖版式）
+st.header("4. 恒指期貨突破量化評分")
 quote = data.get("quote") or {}
 default_price = quote.get("price") or (s3 or {}).get("close") or (s1 or {}).get("poc") or 22000
 comp = data.get("composite") or {}
@@ -117,24 +115,56 @@ c1, c2, c3 = st.columns(3)
 price = c1.number_input("現價／夜收", value=float(default_price), step=1.0)
 resistance = c2.number_input("阻力位", value=float(default_vah or price + 100), step=10.0)
 support = c3.number_input("支持位", value=float(default_val or price - 100), step=10.0)
-external_label = st.radio("外圍方向", ["升", "中性", "跌"], horizontal=True)
+external_label = st.radio("外圍方向", ["升", "中性", "跌"], index=1, horizontal=True)
 external = {"升": 1, "中性": 0, "跌": -1}[external_label]
 score = breakout_score(price, resistance, support, vah=default_vah, val=default_val,
                        night_range=(s3 or {}).get("range"), external=external)
-cols = st.columns(2)
-cols[0].metric(f"向上突破 {resistance:.0f}", f"{score['up']} / 100",
-               "已確認" if score["up"] >= 70 else "未確認，唔追")
-cols[1].metric(f"向下跌穿 {support:.0f}", f"{score['down']} / 100",
-               "已確認" if score["down"] >= 70 else "未確認")
-st.progress(score["up"] / 100)
-st.dataframe([{"項目": n, "向上分": f"{v}/{m}", "說明": note}
-              for n, v, m, note in score["up_parts"]],
-             use_container_width=True, hide_index=True)
+_now = datetime.now(HKT)
+_has_day_price = bool(quote.get("price")) and _now.weekday() < 5 \
+    and (_now.hour, _now.minute) >= (9, 15) and (_now.hour, _now.minute) <= (16, 30)
+price_label = "現價收" if _has_day_price else "夜期收"
+
+def _card(title, val, color):
+    note = "已確認" if val >= 70 else "未確認，唔追"
+    return (f"<div style='flex:1;background:#16213a;border-radius:16px;padding:20px'>"
+            f"<div style='color:#fff;font-size:20px'>{title}</div>"
+            f"<div style='color:{color};font-size:56px;line-height:1.1'>{val}"
+            f"<span style='color:#9fb3c8;font-size:20px'> / 100</span></div>"
+            f"<div style='background:#2a3a5c;border-radius:8px;height:14px'>"
+            f"<div style='background:{color};width:{val}%;height:14px;border-radius:8px'></div></div>"
+            f"<div style='color:#9fb3c8;margin-top:8px'>{note}　確認線 70</div></div>")
+
+rows_html = ""
+for (n, v, m, note), (_, dv, _, _) in zip(score["up_parts"], score["down_parts"]):
+    pct = int(v / m * 100) if m else 0
+    rows_html += (
+        f"<div style='display:flex;align-items:center;gap:16px;margin:10px 0'>"
+        f"<div style='width:180px;color:#fff'>{n}</div>"
+        f"<div style='width:90px;color:#f5c518'>上 {v}/{m}　下 {dv}/{m}</div>"
+        f"<div style='flex:1;background:#2a3a5c;border-radius:8px;height:14px'>"
+        f"<div style='background:#2ecc71;width:{pct}%;height:14px;border-radius:8px'></div></div>"
+        f"<div style='width:220px;color:#9fb3c8'>{note}</div></div>")
+
+target = support - 200
 st.markdown(
-    f"<p style='color:#f5c518;font-size:18px'>持貨結論："
-    f"{'企穩阻力回踩守住，走淡倉' if score['up'] >= 70 else '未夠 70 分，唔追；企穩阻力先走淡倉，跌穿支持守淡倉'}。</p>"
-    f"<p style='color:#f5c518;font-size:18px'>未持貨結論：空倉唔入，"
-    f"企穩 {resistance:.0f} 回踩先 LC，跌穿 {support:.0f} 先 LP，中間唔追。</p>",
+    f"<div style='background:#0b1220;border-radius:16px;padding:24px'>"
+    f"<div style='text-align:center;color:#f5c518;font-size:34px'>恒指期貨突破量化評分</div>"
+    f"<div style='text-align:center;color:#9fb3c8;margin:6px 0 20px'>"
+    f"{data['report_date']} {price_label} {price:.0f}</div>"
+    f"<div style='display:flex;gap:20px'>"
+    + _card(f"向上突破 {resistance:.0f}", score["up"], "#2ecc71")
+    + _card(f"向下跌穿 {support:.0f}", score["down"], "#e74c3c")
+    + f"</div>"
+    f"<div style='color:#f5c518;font-size:24px;margin:24px 0 6px'>評分明細</div>"
+    + rows_html
+    + f"<div style='color:#f5c518;font-size:24px;margin:24px 0 6px'>關鍵位</div>"
+    f"<div style='color:#fff'>阻力：{resistance:.0f}／VAH {fmt(default_vah)}　"
+    f"支持：{support:.0f}／VAL {fmt(default_val)}　POC {fmt(comp.get('poc') or (s1 or {}).get('poc'))}</div>"
+    f"<div style='background:#16213a;border-radius:16px;padding:18px;margin-top:20px'>"
+    f"<p style='color:#f5c518;font-size:18px;margin:4px 0'>持貨結論：兩邊未夠 70 分，唔追。"
+    f"企穩 {resistance:.0f}＋回踩守住，走淡倉；跌穿 {support:.0f} 守淡倉睇 {target:.0f}。</p>"
+    f"<p style='color:#f5c518;font-size:18px;margin:4px 0'>未持貨結論：空倉唔入，"
+    f"企穩 {resistance:.0f} 回踩先 LC，跌穿 {support:.0f} 先 LP，中間唔追。</p></div></div>",
     unsafe_allow_html=True)
 if quote:
     st.caption(f"報價來源：{quote.get('source')} {quote.get('date','')} {quote.get('time','')}")
