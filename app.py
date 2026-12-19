@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 import streamlit as st
 
-from hsi_core import HKT, get_report_data
+from hsi_core import HKT, breakout_score, get_report_data
 
 st.set_page_config(page_title="恒指期貨每日報告", page_icon="📈", layout="wide")
 
@@ -19,8 +19,11 @@ def load(report_date_iso: str, refresh_token: int):
     return get_report_data(date.fromisoformat(report_date_iso))
 
 
-st.title("恒指期貨每日報告")
-st.caption("第 1、2、3 部分｜資料：etnet 期指分時／夜期 AT + HKEX 每日報告｜取不到寫「沒有」，不估數")
+st.markdown(
+    "<h1 style='white-space:nowrap;font-size:clamp(24px,6vw,44px);margin:0'>"
+    "恒指期貨每日報告</h1>", unsafe_allow_html=True)
+st.caption("第 1、2、3 部分 + 突破評分｜報價：Tencent 優先、etnet 後備；"
+           "bars：etnet 分時 + HKEX｜取不到寫「沒有」，不估數")
 
 today_hkt = datetime.now(HKT).date()
 col_date, col_btn = st.columns([2, 1])
@@ -102,6 +105,39 @@ if week and month:
                    "本周／本月幅度可能偏細。")
 else:
     st.write("本周：沒有；本月：沒有")
+
+# ---- 4. 突破評分（試版）
+st.header("4. 突破評分（試版，70 分確認）")
+quote = data.get("quote") or {}
+default_price = quote.get("price") or (s3 or {}).get("close") or (s1 or {}).get("poc") or 22000
+comp = data.get("composite") or {}
+default_vah = comp.get("vah") or (s1 or {}).get("vah")
+default_val = comp.get("val") or (s1 or {}).get("val")
+c1, c2, c3 = st.columns(3)
+price = c1.number_input("現價／夜收", value=float(default_price), step=1.0)
+resistance = c2.number_input("阻力位", value=float(default_vah or price + 100), step=10.0)
+support = c3.number_input("支持位", value=float(default_val or price - 100), step=10.0)
+external_label = st.radio("外圍方向", ["升", "中性", "跌"], horizontal=True)
+external = {"升": 1, "中性": 0, "跌": -1}[external_label]
+score = breakout_score(price, resistance, support, vah=default_vah, val=default_val,
+                       night_range=(s3 or {}).get("range"), external=external)
+cols = st.columns(2)
+cols[0].metric(f"向上突破 {resistance:.0f}", f"{score['up']} / 100",
+               "已確認" if score["up"] >= 70 else "未確認，唔追")
+cols[1].metric(f"向下跌穿 {support:.0f}", f"{score['down']} / 100",
+               "已確認" if score["down"] >= 70 else "未確認")
+st.progress(score["up"] / 100)
+st.dataframe([{"項目": n, "向上分": f"{v}/{m}", "說明": note}
+              for n, v, m, note in score["up_parts"]],
+             use_container_width=True, hide_index=True)
+st.markdown(
+    f"<p style='color:#f5c518;font-size:18px'>持貨結論："
+    f"{'企穩阻力回踩守住，走淡倉' if score['up'] >= 70 else '未夠 70 分，唔追；企穩阻力先走淡倉，跌穿支持守淡倉'}。</p>"
+    f"<p style='color:#f5c518;font-size:18px'>未持貨結論：空倉唔入，"
+    f"企穩 {resistance:.0f} 回踩先 LC，跌穿 {support:.0f} 先 LP，中間唔追。</p>",
+    unsafe_allow_html=True)
+if quote:
+    st.caption(f"報價來源：{quote.get('source')} {quote.get('date','')} {quote.get('time','')}")
 
 st.divider()
 st.download_button("⬇️ 下載報告（.txt）", data["full_text"],

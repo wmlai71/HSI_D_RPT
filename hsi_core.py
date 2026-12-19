@@ -285,9 +285,28 @@ def previous_trading_days(cache, before, count, allow_fetch=True):
 
 
 # ----------------------------------------------------------- Market Profile
+def merge_30min_bars(bars):
+    """兩支 15 分鐘 bars 合一支 30 分鐘；上下午分開，唔跨午市。
+    上午最後一支（11:45-12:00）單獨計一個 TPO。"""
+    out = []
+    sessions = [[b for b in bars if b.get("time", "") <= "12:00"],
+                [b for b in bars if b.get("time", "") > "12:00"]]
+    for sess in sessions:
+        for i in range(0, len(sess) - 1, 2):
+            a, b = sess[i], sess[i + 1]
+            out.append({"time": b.get("time"), "open": a.get("open"),
+                        "high": max(a["high"], b["high"]),
+                        "low": min(a["low"], b["low"]),
+                        "last": b.get("last")})
+        if len(sess) % 2:
+            out.append(sess[-1])
+    return out
+
+
 def tpo_counts(bars):
+    """30 分鐘 TPO：先合併 15 分鐘 bars，每格 10 點。"""
     counts = Counter()
-    for bar in bars:
+    for bar in merge_30min_bars(bars):
         start = (bar["low"] // BIN_SIZE) * BIN_SIZE
         end = (bar["high"] // BIN_SIZE) * BIN_SIZE
         for price in range(start, end + 1, BIN_SIZE):
@@ -350,6 +369,63 @@ def day_high_low(cache, d, allow_fetch=True):
     if prof and prof.get("high") and prof.get("low"):
         return prof["high"], prof["low"]
     return None, None
+
+
+# ---------------------------------------------------------------- Tencent
+def parse_tencent(raw):
+    """Tencent hf_HSI：價、漲跌%、買、賣、高、低、時間、昨結、開、量..."""
+    m = re.search(r'="([^"]+)"', raw)
+    if not m:
+        return None
+    f = m.group(1).split(",")
+    if len(f) < 13:
+        return None
+    try:
+        return {"price": float(f[0]), "pct": float(f[1]),
+                "bid": float(f[2]), "ask": float(f[3]),
+                "high": float(f[4]), "low": float(f[5]),
+                "time": f[6], "prev_close": float(f[7]),
+                "open": float(f[8]), "date": f[12],
+                "source": "Tencent hf_HSI"}
+    except ValueError:
+        return None
+
+
+def fetch_tencent_quote():
+    return parse_tencent(fetch(TENCENT_URL, timeout=8))
+
+
+def breakout_score(price, resistance, support, vah=None, val=None,
+                   night_range=None, external=0):
+    """突破評分試版 0-100，70 確認。external: -1 跌 / 0 中性 / 1 升。"""
+    def clamp(v): return max(0, min(100, int(round(v))))
+    up_parts, down_parts = [], []
+    # 價位企穩 25
+    up_parts.append(("價位企穩", 25 if price >= resistance else
+                     10 if resistance - price <= 50 else 0, 25,
+                     f"{price:.0f} 對阻力 {resistance:.0f}"))
+    down_parts.append(("價位跌穿", 25 if price <= support else
+                       10 if price - support <= 50 else 0, 25,
+                       f"{price:.0f} 對支持 {support:.0f}"))
+    # 密集區 15
+    up_parts.append(("密集區 VAH", 15 if vah and abs(resistance - vah) <= 50 else 5, 15,
+                     f"VAH {vah}" if vah else "沒有"))
+    down_parts.append(("密集區 VAL", 15 if val and abs(support - val) <= 50 else 5, 15,
+                       f"VAL {val}" if val else "沒有"))
+    # 波動 15：夜期波幅近平均 300 點較有利
+    vol = 15 if night_range and 200 <= night_range <= 400 else 8 if night_range else 0
+    up_parts.append(("波動狀態", vol, 15, f"夜期波幅 {night_range}" if night_range else "沒有"))
+    down_parts.append(("波動狀態", vol, 15, f"夜期波幅 {night_range}" if night_range else "沒有"))
+    # 外圍 15
+    up_parts.append(("外圍方向", 15 if external > 0 else 5 if external == 0 else 0, 15, ""))
+    down_parts.append(("外圍方向", 15 if external < 0 else 5 if external == 0 else 0, 15, ""))
+    # 距離/確認預留 30：突破後企穩回踩先畀滿，未突破只畀接近分
+    up_parts.append(("突破確認", 30 if price >= resistance + 30 else
+                     15 if price >= resistance else 5 if resistance - price <= 50 else 0, 30, "回踩守住再確認"))
+    down_parts.append(("跌穿確認", 30 if price <= support - 30 else
+                       15 if price <= support else 5 if price - support <= 50 else 0, 30, "反彈唔返再確認"))
+    return {"up": clamp(sum(x[1] for x in up_parts)), "down": clamp(sum(x[1] for x in down_parts)),
+            "up_parts": up_parts, "down_parts": down_parts, "confirm_line": 70}
 
 
 # --------------------------------------------------------------- etnet 入快取
@@ -637,13 +713,24 @@ def get_report_data(report_date, cache_path=None, allow_fetch=True, now=None):
     if allow_fetch:
         start = min(report_date.replace(day=1), report_date - timedelta(days=45))
         prefetch_hkex(cache, start, report_date)
-    etnet, notes = None, []
+    etnet, notes, quote = None, [], None
     if allow_fetch and report_date == now.date():
+        # 報價 Tencent 優先，etnet 後備；15 分鐘 bars 仍靠 etnet
+        try:
+            quote = fetch_tencent_quote()
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            notes.append(f"Tencent 擷取失敗：{exc}；報價改用 etnet 後備。")
         try:
             etnet = parse_etnet(fetch(ETNET_URL))
             notes.extend(ingest_etnet(cache, etnet, now, allow_fetch))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             notes.append(f"etnet 擷取失敗：{exc}；改用快取／HKEX。")
+        if quote is None and etnet:
+            src = etnet.get("at") or etnet.get("today") or {}
+            if src.get("last"):
+                quote = {"price": src["last"], "high": src.get("high"),
+                         "low": src.get("low"), "date": report_date.isoformat(),
+                         "time": "", "source": "etnet 期指（後備）"}
     elif allow_fetch:
         notes.append("報告日期不是今日，etnet 即日數據不適用，只用快取／HKEX。")
     text = build_report(report_date, cache, etnet, now, allow_fetch)
@@ -656,7 +743,7 @@ def get_report_data(report_date, cache_path=None, allow_fetch=True, now=None):
     data = {"report_date": report_date.isoformat(),
             "generated_at": now.strftime("%Y-%m-%d %H:%M HKT"),
             "front_month": (etnet or {}).get("front_month"),
-            "notes": notes, "text": text,
+            "notes": notes, "text": text, "quote": quote,
             "section1": None, "section2": [], "composite": None,
             "section3": None, "week": None, "month": None}
     if prev_days:
@@ -684,6 +771,13 @@ def get_report_data(report_date, cache_path=None, allow_fetch=True, now=None):
                 "vah": comp["vah"] if comp else None, "val": comp["val"] if comp else None,
                 "range_high": max(hs), "range_low": min(ls), "range": max(hs)-min(ls)}
         night = night_figures(cache, d1, allow_fetch)
+        if quote and quote.get("source") == "Tencent hf_HSI" \
+                and quote.get("date") == report_date.isoformat() \
+                and (report_date.weekday() >= 5 or now.time() < time(9, 15)) \
+                and quote.get("high") and quote.get("low"):
+            night = {"high": int(quote["high"]), "low": int(quote["low"]),
+                     "close": int(round(quote["price"])),
+                     "source": f"Tencent hf_HSI {quote.get('date')} {quote.get('time')}"}
         data["section3"] = {"night_start": d1.isoformat(), "report_date": report_date.isoformat(),
             "high": night["high"] if night else None, "low": night["low"] if night else None,
             "close": night.get("close") if night else None,
