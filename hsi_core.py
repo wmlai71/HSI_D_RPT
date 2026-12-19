@@ -726,11 +726,22 @@ def get_report_data(report_date, cache_path=None, allow_fetch=True, now=None):
         except (urllib.error.URLError, OSError, ValueError) as exc:
             notes.append(f"etnet 擷取失敗：{exc}；改用快取／HKEX。")
         if quote is None and etnet:
-            src = etnet.get("at") or etnet.get("today") or {}
+            # 後備報價跟時段揀：日市用 Today，夜期／開市前用 AT；
+            # 唔好日間仲用舊夜期價扮現價。
+            _day_session = now.weekday() < 5 and time(9, 15) <= now.time() <= time(16, 30)
+            if _day_session:
+                src, _session = etnet.get("today") or etnet.get("regular") or {}, "day"
+                if not src.get("last"):
+                    src, _session = etnet.get("at") or {}, "night"
+            else:
+                src, _session = etnet.get("at") or {}, "night"
+                if not src.get("last"):
+                    src, _session = etnet.get("today") or etnet.get("regular") or {}, "day"
             if src.get("last"):
                 quote = {"price": src["last"], "high": src.get("high"),
                          "low": src.get("low"), "date": report_date.isoformat(),
-                         "time": "", "source": "etnet 期指（後備）"}
+                         "time": "", "session": _session,
+                         "source": "etnet 期指（後備）"}
     elif allow_fetch:
         notes.append("報告日期不是今日，etnet 即日數據不適用，只用快取／HKEX。")
     text = build_report(report_date, cache, etnet, now, allow_fetch)

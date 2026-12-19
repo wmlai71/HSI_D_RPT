@@ -23,6 +23,13 @@ st.markdown(
     "<h1 style='white-space:nowrap;font-size:clamp(24px,6vw,44px);margin:0'>"
     "恒指期貨每日報告</h1>", unsafe_allow_html=True)
 
+st.markdown("""<style>
+h2{font-size:clamp(20px,5vw,28px)!important;line-height:1.25!important;overflow-wrap:anywhere}
+h3{font-size:clamp(16px,4vw,20px)!important;line-height:1.3!important}
+[data-testid="stMetricValue"]{font-size:clamp(18px,5vw,32px);white-space:normal;overflow-wrap:anywhere}
+[data-testid="stHorizontalBlock"]{flex-wrap:wrap}
+[data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{min-width:min(150px,100%)!important;flex:1 1 150px!important}
+</style>""", unsafe_allow_html=True)
 today_hkt = datetime.now(HKT).date()
 col_date, col_btn = st.columns([2, 1])
 with col_date:
@@ -48,10 +55,13 @@ s1 = data["section1"]
 st.header("1. 前一日市四度空間圖參數")
 st.subheader(f"（{s1['date'] if s1 else '沒有'}，09:15–16:30）")
 if s1:
-    cols = st.columns(5)
-    for col, label, key in zip(cols, ["POC", "VAH", "VAL", "日市高位", "日市低位"],
-                               ["poc", "vah", "val", "high", "low"]):
-        col.metric(label, fmt(s1[key]))
+    _cells = "".join(
+        f"<div style='min-width:0'><div style='color:#808495;font-size:clamp(11px,3vw,14px);white-space:nowrap'>{label}</div>"
+        f"<div style='font-size:clamp(15px,4.5vw,30px);white-space:nowrap'>{fmt(s1[key])}</div></div>"
+        for label, key in zip(["POC", "VAH", "VAL", "日市高位", "日市低位"],
+                              ["poc", "vah", "val", "high", "low"]))
+    st.markdown(f"<div style='display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px'>{_cells}</div>",
+                unsafe_allow_html=True)
     st.caption(f"POC = 成交最集中的價位；VAH／VAL = 約 70% 價值區上下緣。來源：{s1['source']}")
 else:
     st.info("沒有")
@@ -59,11 +69,18 @@ else:
 # ---- 2. 4 日市四度空間
 st.header("2. 4 日市四度空間圖參數")
 if data["section2"]:
-    st.dataframe(
-        [{"日期": r["date"], "POC": fmt(r["poc"]), "VAH": fmt(r["vah"]),
-          "VAL": fmt(r["val"]), "高": fmt(r["high"]), "低": fmt(r["low"])}
-         for r in data["section2"]],
-        use_container_width=True, hide_index=True)
+    _head = "".join(f"<th style='text-align:left;padding:6px 8px;white-space:nowrap'>{h}</th>"
+                    for h in ["日期", "POC", "VAH", "VAL", "高", "低"])
+    _rows = "".join(
+        "<tr>" + "".join(
+            f"<td style='padding:6px 8px;white-space:nowrap'>{v}</td>"
+            for v in [r["date"], fmt(r["poc"]), fmt(r["vah"]), fmt(r["val"]),
+                      fmt(r["high"]), fmt(r["low"])]) + "</tr>"
+        for r in data["section2"])
+    st.markdown(
+        "<div style='overflow-x:auto'><table style='width:100%;border-collapse:collapse;"
+        f"font-size:clamp(13px,3.5vw,16px)'><tr>{_head}</tr>{_rows}</table></div>",
+        unsafe_allow_html=True)
     comp = data["composite"]
     if comp:
         if comp["poc"] is not None:
@@ -81,10 +98,7 @@ else:
 s3 = data["section3"]
 st.header("3. 恒指夜期高低位 + 本周／本月")
 if s3:
-    cols = st.columns(4)
-    for col, label, key in zip(cols, ["夜期高位", "夜期低位", "波幅（點）", "收市"],
-                               ["high", "low", "range", "close"]):
-        col.metric(label, fmt(s3[key]))
+    st.write(f"夜期：高 {fmt(s3['high'])} / 低 {fmt(s3['low'])}")
     if s3.get("source"):
         st.caption(f"來源：{s3['source']}")
 else:
@@ -92,8 +106,8 @@ else:
 
 week, month = data["week"], data["month"]
 if week and month:
-    st.subheader(f"本周：高 {week['high']} / 低 {week['low']} / 幅度 {week['range']} 點；"
-                 f"本月：高 {month['high']} / 低 {month['low']} / 幅度 {month['range']}點")
+    st.write(f"本周：高 {week['high']} / 低 {week['low']} / 幅度 {week['range']} 點")
+    st.write(f"本月：高 {month['high']} / 低 {month['low']} / 幅度 {month['range']} 點")
     st.caption(f"本周高位 {week['high_when']}、低位 {week['low_when']}；"
                f"本月高位 {month['high_when']}、低位 {month['low_when']}；"
                "連夜期計，夜期以開始日期歸屬；報告日日市進行中則截至擷取時。")
@@ -102,7 +116,8 @@ if week and month:
         st.warning(f"⚠️ 數據可能不齊：HKEX 報告擷取失敗（{', '.join(missing)}），"
                    "本周／本月幅度可能偏細。")
 else:
-    st.write("本周：沒有；本月：沒有")
+    st.write("本周：沒有")
+    st.write("本月：沒有")
 
 # ---- 4. 突破評分（試版，效果圖版式）
 st.header("4. 恒指期貨突破量化評分")
@@ -157,9 +172,9 @@ else:
 
 def _card(title, val, color):
     note = "已確認" if val >= 70 else "未確認，唔追"
-    return (f"<div style='flex:1;background:#16213a;border-radius:16px;padding:20px'>"
+    return (f"<div style='flex:1 1 220px;min-width:min(220px,100%);background:#16213a;border-radius:16px;padding:20px'>"
             f"<div style='color:#fff;font-size:20px'>{title}</div>"
-            f"<div style='color:{color};font-size:56px;line-height:1.1'>{val}"
+            f"<div style='color:{color};font-size:clamp(40px,12vw,56px);line-height:1.1'>{val}"
             f"<span style='color:#9fb3c8;font-size:20px'> / 100</span></div>"
             f"<div style='background:#2a3a5c;border-radius:8px;height:14px'>"
             f"<div style='background:{color};width:{val}%;height:14px;border-radius:8px'></div></div>"
@@ -169,20 +184,20 @@ rows_html = ""
 for (n, v, m, note), (_, dv, _, _) in zip(score["up_parts"], score["down_parts"]):
     pct = int(v / m * 100) if m else 0
     rows_html += (
-        f"<div style='display:flex;align-items:center;gap:16px;margin:10px 0'>"
-        f"<div style='width:180px;color:#fff'>{n}</div>"
-        f"<div style='width:90px;color:#f5c518'>上 {v}/{m}　下 {dv}/{m}</div>"
-        f"<div style='flex:1;background:#2a3a5c;border-radius:8px;height:14px'>"
+        f"<div style='display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:10px 0'>"
+        f"<div style='flex:1 1 140px;color:#fff'>{n}</div>"
+        f"<div style='flex:0 1 110px;color:#f5c518;white-space:nowrap'>上 {v}/{m}　下 {dv}/{m}</div>"
+        f"<div style='flex:1 1 120px;background:#2a3a5c;border-radius:8px;height:14px'>"
         f"<div style='background:#2ecc71;width:{pct}%;height:14px;border-radius:8px'></div></div>"
-        f"<div style='width:220px;color:#9fb3c8'>{note}</div></div>")
+        f"<div style='flex:1 1 160px;color:#9fb3c8'>{note}</div></div>")
 
 target = support - 200
 st.markdown(
-    f"<div style='background:#0b1220;border-radius:16px;padding:24px'>"
-    f"<div style='text-align:center;color:#f5c518;font-size:34px'>恒指期貨突破量化評分</div>"
+    f"<div style='background:#0b1220;border-radius:16px;padding:clamp(14px,4vw,24px)'>"
+    f"<div style='text-align:center;color:#f5c518;font-size:clamp(24px,6vw,34px)'>恒指期貨突破量化評分</div>"
     f"<div style='text-align:center;color:#9fb3c8;margin:6px 0 20px'>"
     f"{data['report_date']} {price_label} {price:.0f}</div>"
-    f"<div style='display:flex;gap:20px'>"
+    f"<div style='display:flex;flex-wrap:wrap;gap:20px'>"
     + _card(f"向上突破 {resistance:.0f}", score["up"], "#2ecc71")
     + _card(f"向下跌穿 {support:.0f}", score["down"], "#e74c3c")
     + f"</div>"
